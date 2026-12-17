@@ -1,3 +1,4 @@
+import { describeRequest } from './security';
 import { DataFetcherSettings } from './settings';
 import { requestUrl, RequestUrlParam } from 'obsidian';
 
@@ -61,7 +62,8 @@ function formatRequestError(error: unknown): string {
         return 'Response too large for this device. Reduce payload size, add filters/limits, or use a proxy endpoint.';
     }
 
-    return message;
+    const status = (error as { status?: unknown } | null)?.status;
+    return typeof status === 'number' ? 'HTTP request failed: ' + status : 'Request failed. Check the endpoint and network connection.';
 }
 
 function parseOutputFormat(value: string): 'json' | 'table' {
@@ -85,7 +87,7 @@ function normalizeQueryParams(value: unknown): Record<string, QueryParamInput> {
         throw new Error('Params must be a JSON object');
     }
 
-    const normalized: Record<string, QueryParamInput> = {};
+    const normalized: Record<string, QueryParamInput> = Object.create(null);
 
     for (const [key, paramValue] of Object.entries(value as Record<string, unknown>)) {
         if (!key.trim()) {
@@ -290,8 +292,8 @@ export function parseDataQuery(source: string, settings: DataFetcherSettings): Q
                 }
                 
                 return {
-                    endpoint: 'direct',
-                    ...queryObj
+                    ...queryObj,
+                    endpoint: 'direct'
                 };
             } catch (error) {
                 throw new Error(`Invalid query format: ${error.message}`);
@@ -307,6 +309,7 @@ export function parseDataQuery(source: string, settings: DataFetcherSettings): Q
  */
 export async function executeQuery(params: QueryParams): Promise<QueryResult> {
     try {
+        describeRequest(params);
         let data: any;
         
         switch (params.type) {
@@ -331,7 +334,6 @@ export async function executeQuery(params: QueryParams): Promise<QueryResult> {
             timestamp: Date.now()
         };
     } catch (error) {
-        console.error('Query execution error:', error);
         return {
             data: null,
             timestamp: Date.now(),
@@ -368,7 +370,7 @@ async function executeRestQuery(params: QueryParams): Promise<any> {
     const requestParams: RequestUrlParam = {
         url: requestUrlValue.toString(),
         method: params.method || 'GET',
-        headers: params.headers || {},
+        headers: { ...params.headers },
     };
     
     if (params.body) {

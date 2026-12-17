@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.1] - Unreleased
+
+### Security and maintenance
+- Opening a note now uses fresh cached results or shows **Run query**. Review requests before running them; individual and note-wide refreshes ask for confirmation.
+- Restrict endpoints to HTTP(S) without embedded credentials. Hide sensitive request details in network errors and new cache metadata.
+- Reject reserved frontmatter path segments and avoid inherited properties during path traversal.
+- Treat template values and saved table cells as text. Validate dynamic link destinations and fence plain-text saves.
+- Use SHA-256 cache keys and skip failed responses. Clear the cache after upgrading to remove old entries containing full URLs.
+- Refresh the build and lint dependencies, migrate ESLint configuration and add security regression tests.
+
 ## [1.3.0] - 2026-09-07
 
 ### Added
