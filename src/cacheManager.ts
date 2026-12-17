@@ -1,4 +1,5 @@
-import { App, TFile, TFolder } from 'obsidian';
+import { requestUrlChecked } from './security';
+import { App } from 'obsidian';
 import { QueryParams, QueryResult } from './queryEngine';
 
 interface CacheEntryMetadata {
@@ -19,7 +20,6 @@ export class CacheManager {
     constructor(app: App, plugin: any) {
         this.app = app;
         this.plugin = plugin;
-        this.ensureCacheFolder();
     }
 
     /**
@@ -27,10 +27,10 @@ export class CacheManager {
      */
     private async ensureCacheFolder(): Promise<void> {
         try {
-            const folderExists = this.app.vault.getAbstractFileByPath(this.cacheFolder) instanceof TFolder;
+            const folderExists = await this.app.vault.adapter.exists(this.cacheFolder);
             
             if (!folderExists) {
-                await this.app.vault.createFolder(this.cacheFolder);
+                await this.app.vault.adapter.mkdir(this.cacheFolder);
             }
         } catch (error) {
             console.error('Failed to create cache folder:', error);
@@ -40,7 +40,7 @@ export class CacheManager {
     /**
      * Generate a cache key for a query
      */
-    private generateCacheKey(params: QueryParams): string {
+    private async generateCacheKey(params: QueryParams): Promise<string> {
         // Create a unique key based on query parameters
         const stringToHash = JSON.stringify({
             endpoint: params.endpoint,
@@ -54,45 +54,22 @@ export class CacheManager {
             variables: params.variables
         });
         
-        return this.hashString(stringToHash);
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(stringToHash));
+        return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
     }
 
-    /**
-     * Lightweight deterministic hash to keep cache keys stable across platforms.
-     */
-    private hashString(input: string): string {
-        let hash = 2166136261;
-        for (let i = 0; i < input.length; i++) {
-            hash ^= input.charCodeAt(i);
-            hash = Math.imul(hash, 16777619);
-        }
-        return (hash >>> 0).toString(16).padStart(8, '0');
-    }
-
-    /**
-     * Get cached result for a query
-     */
     async getFromCache(params: QueryParams): Promise<QueryResult | null> {
         try {
-            const cacheKey = this.generateCacheKey(params);
-            const cacheFilePath = `${this.cacheFolder}/${cacheKey}.json`;
-            
-            const cacheFile = this.app.vault.getAbstractFileByPath(cacheFilePath);
-            
-            if (!(cacheFile instanceof TFile)) {
-                return null;
-            }
-            
-            // Read the cache file
-            const cacheContent = await this.app.vault.read(cacheFile);
-            const cacheData = JSON.parse(cacheContent) as StoredCacheEntry;
+            const cacheKey = await this.generateCacheKey(params);
+            const cacheData = await this.readCacheEntry(cacheKey);
+            if (!cacheData || !Number.isFinite(cacheData.timestamp) || cacheData.error) return null;
             
             // Check if cache is expired
             const now = Date.now();
             const cacheAge = now - cacheData.timestamp;
             const cacheDurationMs = this.plugin.settings.cacheDuration * 60 * 1000;
             
-            if (cacheAge > cacheDurationMs) {
+            if (cacheAge < 0 || cacheAge > cacheDurationMs) {
                 return null; // Cache is expired
             }
             
@@ -111,16 +88,17 @@ export class CacheManager {
      * Save result to cache
      */
     async saveToCache(params: QueryParams, result: QueryResult): Promise<void> {
+        if (result.error) return;
         try {
             await this.ensureCacheFolder();
-            const cacheKey = this.generateCacheKey(params);
+            const cacheKey = await this.generateCacheKey(params);
             const cacheFilePath = `${this.cacheFolder}/${cacheKey}.json`;
             const storedEntry: StoredCacheEntry = {
                 ...result,
                 _meta: {
                     endpoint: params.endpoint,
                     type: params.type,
-                    url: params.url
+                    url: requestUrlChecked(params.url).origin
                 }
             };
             
@@ -190,6 +168,7 @@ export class CacheManager {
     }
 
     private cacheFilePathFromKey(cacheKey: string): string {
+        if (!/^(?:[a-f0-9]{8}|[a-f0-9]{64})$/.test(cacheKey)) throw new Error("Invalid cache key");
         return `${this.cacheFolder}/${cacheKey}.json`;
     }
 
@@ -230,7 +209,7 @@ export class CacheManager {
                     mtime: stat.mtime,
                     endpoint: metadata?.endpoint,
                     type: metadata?.type,
-                    url: metadata?.url
+                    url: metadata?.url ? new URL(metadata.url).origin : undefined
                 });
             }
 

@@ -1,3 +1,4 @@
+import { describeRequest, fencedText, markdownText, propertySegments, templateMarkdown } from './src/security';
 import { App, Editor, EventRef, MarkdownRenderer, MarkdownView, Modal, Notice, Plugin, PluginSettingTab, Setting, TFile } from 'obsidian';
 import { DataFetcherSettings, DEFAULT_SETTINGS, EndpointConfig } from './src/settings';
 import { parseDataQuery, executeQuery, QueryParams, QueryResult } from './src/queryEngine';
@@ -18,17 +19,31 @@ export default class DataFetcherPlugin extends Plugin {
         this.registerMarkdownCodeBlockProcessor('data-query', async (source, el, ctx) => {
             try {
                 const query = parseDataQuery(source, this.settings);
+                const summary = describeRequest(query);
                 const cachedResult = await this.cacheManager.getFromCache(query);
                 
                 if (cachedResult) {
                     this.renderResult(cachedResult, el, query, ctx);
                 } else {
-                    el.createEl('div', { text: 'Fetching data...', cls: 'data-fetcher-loading' });
-                    const result = await executeQuery(query);
-                    await this.cacheManager.saveToCache(query, result);
-                    await this.applyOutputTargetSafely(query, result, ctx);
-                    el.empty();
-                    this.renderResult(result, el, query, ctx);
+                    el.createEl('div', { text: summary });
+                    const run = el.createEl('button', { text: 'Run query' });
+                    run.addEventListener('click', async () => {
+                        if (run.disabled) return;
+                        run.disabled = true;
+                        try {
+                            const result = await executeQuery(query);
+                            await this.cacheManager.saveToCache(query, result);
+                            await this.applyOutputTargetSafely(query, result, ctx);
+                            if (result.error) {
+                                run.title = result.error;
+                                new Notice(result.error);
+                            } else {
+                                this.renderResult(result, el, query, ctx);
+                            }
+                        } finally {
+                            run.disabled = false;
+                        }
+                    });
                 }
             } catch (error) {
                 el.createEl('div', { text: `Error: ${error.message}`, cls: 'data-fetcher-error' });
@@ -121,13 +136,23 @@ export default class DataFetcherPlugin extends Plugin {
 			return;
 		}
 
-		let refreshedCount = 0;
-		let failedCount = 0;
+		const requests: { query: QueryParams; summary: string }[] = [];
+        let failedCount = 0;
+        for (const source of queryBlocks) {
+            try {
+                const query = parseDataQuery(source, this.settings);
+                requests.push({ query, summary: describeRequest(query) });
+            } catch {
+                failedCount++;
+            }
+        }
+        const summary = requests.map(request => request.summary).join('\n');
+        if (requests.length && !window.confirm('Run these queries? Review the note source first.\n' + summary)) return;
 
-		for (const querySource of queryBlocks) {
-			try {
-				const query = parseDataQuery(querySource, this.settings);
-				const result = await executeQuery(query);
+        let refreshedCount = 0;
+        for (const { query } of requests) {
+            try {
+                const result = await executeQuery(query);
 				await this.cacheManager.saveToCache(query, result);
 				await this.applyOutputTargetSafely(query, result, { sourcePath: activeFile.path });
 
@@ -138,7 +163,7 @@ export default class DataFetcherPlugin extends Plugin {
 				}
 			} catch (error) {
 				failedCount++;
-				console.error('Failed to refresh query block:', error);
+				console.error('Failed to refresh query block');
 			}
 		}
 
@@ -157,15 +182,12 @@ export default class DataFetcherPlugin extends Plugin {
 	}
 
 	private setNestedPropertyValue(target: Record<string, any>, propertyPath: string, value: any): boolean {
-		const segments = propertyPath.split('.').map(segment => segment.trim()).filter(Boolean);
-		if (segments.length === 0) {
-			throw new Error('Property path cannot be empty');
-		}
+		const segments = propertySegments(propertyPath);
 
 		let current: Record<string, any> = target;
 		for (let i = 0; i < segments.length - 1; i++) {
 			const segment = segments[i];
-			const next = current[segment];
+			const next = Object.prototype.hasOwnProperty.call(current, segment) ? current[segment] : undefined;
 			if (next === null || next === undefined) {
 				current[segment] = {};
 			} else if (typeof next !== 'object' || Array.isArray(next)) {
@@ -175,7 +197,7 @@ export default class DataFetcherPlugin extends Plugin {
 		}
 
 		const finalSegment = segments[segments.length - 1];
-		if (this.valuesEqual(current[finalSegment], value)) {
+		if (Object.prototype.hasOwnProperty.call(current, finalSegment) && this.valuesEqual(current[finalSegment], value)) {
 			return false;
 		}
 
@@ -250,7 +272,7 @@ export default class DataFetcherPlugin extends Plugin {
 					continue;
 				}
 
-				if (typeof current === 'object' && segment in current) {
+				if (typeof current === 'object' && Object.prototype.hasOwnProperty.call(current, segment)) {
 					current = current[segment];
 					continue;
 				}
@@ -434,10 +456,10 @@ export default class DataFetcherPlugin extends Plugin {
 	}
 
 	private toMarkdownTable(headers: string[], rows: Record<string, any>[]): string {
-		const headerLine = `| ${headers.join(' | ')} |`;
+		const headerLine = `| ${headers.map(markdownText).join(' | ')} |`;
 		const dividerLine = `| ${headers.map(() => '---').join(' | ')} |`;
 		const rowLines = rows.map(row => {
-			const cells = headers.map(header => this.tableCellValue(row[header]).replace(/\|/g, '\\|'));
+			const cells = headers.map(header => markdownText(this.tableCellValue(row[header])));
 			return `| ${cells.join(' | ')} |`;
 		});
 
@@ -471,7 +493,7 @@ export default class DataFetcherPlugin extends Plugin {
 				continue;
 			}
 
-			if (typeof current === 'object' && segment in current) {
+			if (typeof current === 'object' && Object.prototype.hasOwnProperty.call(current, segment)) {
 				current = current[segment];
 				continue;
 			}
@@ -493,9 +515,7 @@ export default class DataFetcherPlugin extends Plugin {
 	}
 
 	private renderTemplate(template: string, data: any): string {
-		return template.replace(/{{\s*([^}]+?)\s*}}/g, (_match, path) => {
-			return this.templateValueToString(this.resolveTemplatePath(data, String(path)));
-		});
+		return templateMarkdown(template, path => this.templateValueToString(this.resolveTemplatePath(data, path)));
 	}
 
 	private renderTemplateOutput(template: string, data: any): string {
@@ -538,6 +558,7 @@ export default class DataFetcherPlugin extends Plugin {
 	    }
 	    
 	    let outputText = '';
+	    let markdownOutput = false;
 	    
 	    // Create header with timestamp and refresh button
 	    const header = resultContainer.createEl('div', { cls: 'data-fetcher-header' });
@@ -564,12 +585,14 @@ export default class DataFetcherPlugin extends Plugin {
 	    // Add refresh button
 	    const refreshBtn = actionButtons.createEl('button', { 
 	        text: 'Refresh',
+	        title: query ? describeRequest(query) : '',
 	        cls: 'data-fetcher-refresh' 
 	    });
 	    
 	    refreshBtn.addEventListener('click', async () => {
 	        // Existing refresh logic
 	        try {
+	            if (!query || !window.confirm('Refresh: ' + describeRequest(query) + '?')) return;
 	            container.empty();
 	            container.createEl('div', { text: 'Refreshing data...', cls: 'data-fetcher-loading' });
 	            
@@ -585,7 +608,7 @@ export default class DataFetcherPlugin extends Plugin {
 	            container.empty();
 	            this.renderResult(result, container, storedQuery, ctx);
 	            
-	            new Notice('Data refreshed successfully');
+	            if (!result.error) new Notice('Data refreshed successfully');
 	        } catch (error) {
 	            container.empty();
 	            container.createEl('div', { text: `Error: ${error.message}`, cls: 'data-fetcher-error' });
@@ -599,7 +622,7 @@ export default class DataFetcherPlugin extends Plugin {
 	    
 	    // Add event listener for save to note button with proper data
 	    saveToNoteBtn.addEventListener('click', () => {
-	        this.saveResultToNote(outputText, container);
+	        this.saveResultToNote(markdownOutput ? outputText : fencedText(outputText), container);
 	    });
 	    
 	    // Create the content container
@@ -614,6 +637,7 @@ export default class DataFetcherPlugin extends Plugin {
 	            content.setText(outputText);
 	        } else if (query?.template?.trim()) {
 	            outputText = this.renderTemplateOutput(query.template, selectedData);
+	            markdownOutput = true;
 	            void MarkdownRenderer.render(this.app, outputText, content, ctx?.sourcePath || '', this);
 	        } else if (format === 'table') {
 	            const tableInput = this.tryResolveTableInput(selectedData);
@@ -644,6 +668,7 @@ export default class DataFetcherPlugin extends Plugin {
 	                        });
 	                    }
 	                }
+	                markdownOutput = true;
 	                outputText = this.toMarkdownTable(tableData.headers, tableData.rows);
 	            } else {
 	                outputText = JSON.stringify(selectedData, null, 2);
@@ -691,17 +716,8 @@ export default class DataFetcherPlugin extends Plugin {
             
             const editor = activeView.editor;
             
-            // Format the data if it's not already formatted
-            let formattedData: string;
-            try {
-                // Check if the data looks like JSON
-                JSON.parse(dataString);
-                formattedData = '```json\n' + dataString + '\n```';
-            } catch (e) {
-                // If it's not valid JSON, treat as plain text
-                formattedData = dataString;
-            }
-            
+            const formattedData = dataString;
+
             // Add a comment with timestamp
             const timestamp = new Date().toLocaleString();
             const commentedData = `<!-- Data saved on ${timestamp} -->\n${formattedData}`;
@@ -764,7 +780,7 @@ export default class DataFetcherPlugin extends Plugin {
 	}
 
 	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		this.settings = { ...DEFAULT_SETTINGS, ...await this.loadData() };
 	}
 
 	async saveSettings() {
@@ -1627,7 +1643,7 @@ class CacheBrowserModal extends Modal {
 
 	private entryLabel(entry: { key: string; endpoint?: string }): string {
 		const endpointLabel = entry.endpoint && entry.endpoint !== 'direct' ? entry.endpoint : 'direct';
-		return `${endpointLabel} - ${entry.key}`;
+		return `${endpointLabel} - ${entry.key.slice(0, 12)}`;
 	}
 
 	private renderEntries(): void {

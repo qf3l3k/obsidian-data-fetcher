@@ -52,7 +52,7 @@ Create a fenced code block with language `data-query`:
 }
 ```
 
-When the note is rendered, Data Fetcher executes the request, caches the response, and renders the selected output below the block.
+**Starting with 1.3.1**, opening a note displays a fresh cached response or a **Run query** button. Review the block and its endpoint before clicking. Running a query can send saved headers, change remote data, or write note properties. The preview shows the HTTP method and origin, not the full path, body or credentials. Use only notes and endpoints you trust.
 
 ## Endpoint Aliases
 
@@ -242,6 +242,7 @@ Template rules:
 - `{{field}}` inserts a field from the selected object.
 - `{{owner.login}}` supports nested fields.
 - Missing values render as empty strings.
+- Placeholder values are treated as text, not Markdown. For dynamic links use a complete HTTP(S) URL as in the example. Dynamic image destinations are rendered as links.
 - Arrays render one template result per item, joined with new lines.
 - Primitive values can be referenced with `{{value}}`.
 - `template` takes precedence over `format: table`.
@@ -270,16 +271,18 @@ Each rendered result includes:
 
 - `Refresh`: reruns the query and updates the cache.
 - `Copy`: copies the rendered output.
-- `Save to Note`: inserts/replaces static Markdown output in the current note.
+- `Save to Note`: inserts/replaces static output in the current note. Plain text and JSON are fenced as code.
 
 ## Commands
 
 Data Fetcher adds these commands:
 
-- `Refresh data query`: refresh all `data-query` blocks in the active note.
+- `Refresh data query`: confirm and refresh all valid `data-query` blocks in the active note.
 - `Open cache browser`: inspect and manage cached responses.
 
 ## Cache Management
+
+After upgrading to 1.3.1, **clear the cache once** to remove legacy URLs and responses. Old cache keys are not reused. New metadata stores only the URL origin. Responses are not encrypted; exclude the cache from sync if appropriate.
 
 Data Fetcher stores cached responses in `.data-fetcher-cache` in the vault root.
 
@@ -335,7 +338,7 @@ This plugin communicates with external services and stores response data locally
 - External dependency: uses Obsidian's built-in `requestUrl` API.
 - Data sent: URL (including REST `params`), method, headers, body, query, and variables you configure.
 - Data stored locally: plugin settings and cached responses in `.data-fetcher-cache`.
-- Data shared externally: only with endpoints you configure.
+- Settings and exported URLs can contain secrets even when headers are excluded. Avoid secrets in URLs. Prefer HTTPS and scoped credentials. Review templates as carefully as note content; literal Markdown embeds may load resources.
 
 ## Development
 
