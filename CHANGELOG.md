@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [1.3.1] - Unreleased
+## [1.3.1] - 2026-12-17
 
 ### Security and maintenance
 - Opening a note now uses fresh cached results or shows **Run query**. Review requests before running them; individual and note-wide refreshes ask for confirmation.
